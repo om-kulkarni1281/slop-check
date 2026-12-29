@@ -16,6 +16,8 @@ Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
 ### Fixed
 
+- `secret-fallback` now detects hardcoded fallback strings wrapped onto the next line after `||` or `??` (including
+  when the operator starts the next line), so a score can go up.
 - A leading `/` or `./` ties a plain file or folder name such as `/index.js` to the root of the repository, in
   `ignore`, `--ignore` and `overrides`. It used to match at any depth, so more files can be checked now
   ([#697](https://github.com/tisankanj/slop-check/pull/697), [@omerdeb](https://github.com/omerdeb)).

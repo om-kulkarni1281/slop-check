@@ -405,15 +405,17 @@ function createCodeReader(text, commentMarker, startsInString) {
   const open = startsInString ? ['`'] : [];
   let i = 0;
   let closedByComment = false;
+  let code = '';
 
-  return (index) => {
+  function advance(limit, collect) {
     if (closedByComment) {
       return false;
     }
-    while (i < index) {
+    while (i < limit) {
       const inner = open.at(-1);
       if (inner && inner !== '}') {
         if (text[i] === '\\') {
+          if (collect) code += text.slice(i, i + 2);
           i += 2;
           continue;
         }
@@ -421,31 +423,46 @@ function createCodeReader(text, commentMarker, startsInString) {
           open.pop();
         } else if (inner !== "'" && text.startsWith(inner === '`' ? '${' : '#{', i)) {
           open.push('}');
+          if (collect) code += text.slice(i, i + 2);
           i += 2;
           continue;
         }
+        if (collect) code += text[i];
       } else if (text[i] === inner) {
         open.pop();
+        if (collect) code += text[i];
       } else if (/['"`]/.test(text[i])) {
         open.push(text[i]);
+        if (collect) code += text[i];
       } else if (text.startsWith('/*', i)) {
         const end = text.indexOf('*/', i + 2);
         if (end === -1) {
           closedByComment = true;
           return false;
         }
-        if (end > index) {
+        if (!collect && end > limit) {
           return false;
         }
+        if (collect) code += ' ';
         i = end + 2;
         continue;
       } else if (text.startsWith(commentMarker, i)) {
         closedByComment = true;
         return false;
+      } else if (collect) {
+        code += text[i];
       }
       i += 1;
     }
     return open.length === 0 || open.at(-1) === '}';
+  }
+
+  return {
+    isCodeAt: (index) => advance(index, false),
+    withoutComments: () => {
+      advance(text.length, true);
+      return code;
+    },
   };
 }
 
@@ -540,21 +557,40 @@ function hasDestructuredSecretFallback(text, startsInString) {
   return false;
 }
 
+function matchesSecretFallback(text, commentMarker, startsInString, maxStartIndex = text.length) {
+  for (const pattern of SECRET_FALLBACKS) {
+    const { isCodeAt } = createCodeReader(text, commentMarker, startsInString);
+    for (const match of text.matchAll(pattern)) {
+      if (match.index < maxStartIndex && isCodeAt(match.index)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function hasSecretFallback(ctx) {
   if (!READS_ENVIRONMENT.test(ctx.text)) {
     return false;
   }
   const isJs = JAVASCRIPT_EXTENSIONS.includes(ctx.file.extension);
   const commentMarker = isJs ? '//' : '#';
-  for (const pattern of SECRET_FALLBACKS) {
-    const isCodeAt = createCodeReader(ctx.text, commentMarker, ctx.startsInString);
-    for (const match of ctx.text.matchAll(pattern)) {
-      if (isCodeAt(match.index)) {
-        return true;
-      }
-    }
+  if (matchesSecretFallback(ctx.text, commentMarker, ctx.startsInString)) {
+    return true;
   }
-  return isJs && hasDestructuredSecretFallback(ctx.text, ctx.startsInString);
+  if (isJs && hasDestructuredSecretFallback(ctx.text, ctx.startsInString)) {
+    return true;
+  }
+  const { next } = ctx;
+  if (!next || next.isCommentLine || next.isStringLine || next.isMarkup
+      || next.blockExtension !== ctx.blockExtension || isPlaceholderValue(next.text)) {
+    return false;
+  }
+  // Strip comments on each line so trailing notes after `||` do not hide a next-line fallback,
+  // and bound the match start to the first line so line 2 is not flagged twice.
+  const first = createCodeReader(ctx.text, commentMarker, ctx.startsInString).withoutComments();
+  const second = createCodeReader(next.text, commentMarker, Boolean(next.startsInString)).withoutComments();
+  return matchesSecretFallback(`${first}\n${second}`, commentMarker, ctx.startsInString, first.length);
 }
 
 // The copyright, registered and trademark signs count as pictographic in Unicode.
@@ -1615,7 +1651,7 @@ export const RULES = [
         && (ctx.isMarkup || !JAVASCRIPT_EXTENSIONS.includes(ctx.blockExtension))) {
         return false;
       }
-      return !ctx.isCommentLine && hasSecretFallback(ctx) && !isPlaceholderValue(ctx.text);
+      return !ctx.isCommentLine && !isPlaceholderValue(ctx.text) && hasSecretFallback(ctx);
     },
   },
   {
