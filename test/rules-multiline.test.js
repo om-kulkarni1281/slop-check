@@ -1816,3 +1816,111 @@ describe('type-escape multiline template literals', () => {
     )).includes('type-escape'));
   });
 });
+
+describe('secret-fallback across lines (#734)', () => {
+  function secretFindings(path, numberedLines) {
+    const fileLines = numberedLines.map(([number, text]) => ({ number, text }));
+    return checkFile({ path, lines: fileLines }, DEFAULT_RULES)
+      .map((finding) => `${finding.rule}:${finding.line}`);
+  }
+
+  test('flags wrapped fallbacks after || and ?? alongside single-line fallbacks', () => {
+    assert.deepEqual(secretFindings('a.js', lines(
+      'const sessionSecret = process.env.SESSION_SECRET ||',
+      '  "keyboard cat";',
+      '',
+      'const jwtSecret = process.env.JWT_SECRET || "keyboard cat";',
+    )), ['secret-fallback:1', 'secret-fallback:4']);
+
+    assert.deepEqual(secretFindings('a.ts', lines(
+      'const sessionSecret = process.env.SESSION_SECRET ??',
+      "  'keyboard cat';",
+      'const token = process.env["API_TOKEN"] ??',
+      '  `fallback-token`;',
+      'process.env.PRIVATE_KEY ??=',
+      '  "dev-key";',
+    )), ['secret-fallback:1', 'secret-fallback:3', 'secret-fallback:5']);
+
+    assert.deepEqual(secretFindings('a.ts', lines(
+      'const secret = (process.env.JWT_SECRET as string) ||',
+      '  "keyboard cat";',
+      'const other = process.env.SESSION_SECRET || // dev fallback',
+      '  "keyboard cat";',
+    )), ['secret-fallback:1', 'secret-fallback:3']);
+
+    assert.deepEqual(secretFindings('a.rb', lines(
+      'secret = ENV["SESSION_SECRET"] ||',
+      '  "keyboard cat"',
+    )), ['secret-fallback:1']);
+  });
+
+  test('flags || and ?? placed at the beginning of the next line', () => {
+    assert.deepEqual(secretFindings('a.js', lines(
+      'const sessionSecret = process.env.SESSION_SECRET',
+      '  || "keyboard cat";',
+    )), ['secret-fallback:1']);
+
+    assert.deepEqual(secretFindings('a.ts', lines(
+      'const sessionSecret = process.env.SESSION_SECRET',
+      "  ?? 'keyboard cat';",
+      'const castSecret = (process.env.JWT_SECRET as string)',
+      '  || "keyboard cat";',
+    )), ['secret-fallback:1', 'secret-fallback:3']);
+  });
+
+  test('leaves non-string fallbacks, empty strings, comments and gaps clean', () => {
+    const cleanCases = [
+      ['a.js', 'const secret = process.env.SESSION_SECRET ||', '  config.secret;'],
+      ['a.js', 'const secret = process.env.SESSION_SECRET', '  || config.secret;'],
+      ['a.js', 'const secret = process.env.SESSION_SECRET ??', '  getFallback();'],
+      ['a.js', 'const secret = process.env.SESSION_SECRET ||', "  '';"],
+      ['a.js', 'const secret = process.env.SESSION_SECRET ??', '  null;'],
+      ['a.js', 'const secret = process.env.SESSION_SECRET ??', '  undefined;'],
+      ['a.js', 'const secret = process.env.SESSION_SECRET ||', '  `${config.secret}`;'],
+      ['a.js', 'const ttl = process.env.TOKEN_TTL ||', '  "3600";'],
+      ['a.js', '// const secret = process.env.SESSION_SECRET ||', '  "keyboard cat";'],
+      ['a.js', 'const secret = process.env.SESSION_SECRET ||', '  // "keyboard cat"'],
+      ['a.js', 'const msg = `', '  process.env.SESSION_SECRET ||', '  "keyboard cat"', '`;'],
+      ['a.vue', '<template>', '  <p>{{ process.env.SESSION_SECRET ||', '    "keyboard cat" }}</p>', '</template>'],
+    ];
+    for (const [path, ...texts] of cleanCases) {
+      assert.deepEqual(secretFindings(path, lines(...texts)), [], `${path}: ${texts.join(' / ')}`);
+    }
+    assert.deepEqual(secretFindings('a.js', [
+      [1, 'const secret = process.env.SESSION_SECRET ||'],
+      [4, '  "keyboard cat";'],
+    ]), []);
+  });
+
+  test('avoids duplicate findings for placeholder values and chained env reads', () => {
+    assert.deepEqual(secretFindings('a.js', lines(
+      'const secret = process.env.SESSION_SECRET ||',
+      '  "changeme";',
+    )), ['placeholder-value:2']);
+
+    assert.deepEqual(secretFindings('a.js', lines(
+      'const secret = process.env.SESSION_SECRET',
+      '  || "your-secret-here";',
+    )), ['placeholder-value:2']);
+
+    assert.deepEqual(secretFindings('a.js', lines(
+      'const secret = process.env.SESSION_SECRET ||',
+      '  "YOUR_API_KEY";',
+    )), ['placeholder-value:2']);
+
+    assert.deepEqual(secretFindings('a.js', lines(
+      'const secret = process.env.SESSION_SECRET || "keyboard cat";',
+      'const other = "changeme";',
+    )), ['secret-fallback:1', 'placeholder-value:2']);
+
+    assert.deepEqual(secretFindings('a.js', lines(
+      'const secret = process.env.SESSION_SECRET;',
+      'const backup = process.env.JWT_SECRET || "keyboard cat";',
+    )), ['secret-fallback:2']);
+
+    assert.deepEqual(secretFindings('a.js', lines(
+      'const secret = process.env.SESSION_SECRET ||',
+      '  process.env.JWT_SECRET || "keyboard cat";',
+    )), ['secret-fallback:2']);
+  });
+});

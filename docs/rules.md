@@ -555,6 +555,7 @@ report does not print the fallback. `TOKEN_TTL` and `PASSWORD_MIN_LENGTH` do not
 Empty strings, `null` and `undefined` are not flagged, because the app can check for them.
 Destructuring defaults from `process.env` (`const { JWT_SECRET = 'dev' } = process.env`),
 TypeScript casts (`(process.env.JWT_SECRET as string) || 'dev'`),
+wrapped `||` or `??` fallbacks where the string or operator sits on the next line,
 Python `or 'x'` and bytes defaults (`os.getenv('SECRET_KEY', b'x')`), and Ruby's
 `ENV.fetch('NAME') { 'x' }` count too. Vue and Svelte templates, comments, or messages
 that only name the code do not.
